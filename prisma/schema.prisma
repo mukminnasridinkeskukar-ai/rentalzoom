@@ -1,0 +1,376 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// NOTE: SQLite does not support Prisma enums; string codes validated in app layer.
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  passwordHash  String
+  whatsapp      String?
+  role          String   @default("CONSUMER") // CONSUMER | OPERATOR | SUPERADMIN
+  status        String   @default("ACTIVE") // ACTIVE | INACTIVE
+  emailVerified Boolean  @default(false)
+  avatarUrl     String?
+  resetToken    String?
+  resetExpiry   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  customerProfile   CustomerProfile?
+  operatorProfile   OperatorProfile?
+  bookings          Booking[]
+  notifications     Notification[]
+  activityLogs      ActivityLog[]
+  assignments       OperatorAssignment[]
+  virtualBackgroundsOwned VirtualBackground[] @relation("VbOwner")
+  virtualBackgroundsWorked VirtualBackground[] @relation("VbOperator")
+  verifiedPayments  Payment[]            @relation("PaymentVerifier")
+  processedRefunds  Refund[]             @relation("RefundProcessor")
+  passwordResetTokens PasswordResetToken[]
+}
+
+model CustomerProfile {
+  id           String  @id @default(cuid())
+  userId       String  @unique
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization String?
+  address      String?
+  notes        String?
+}
+
+model OperatorProfile {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  employeeId    String?
+  skills        String?
+  workSchedule  String?
+  isActive      Boolean  @default(true)
+  completedTasks Int     @default(0)
+}
+
+model ZoomAccount {
+  id                  String   @id @default(cuid())
+  name                String
+  email               String
+  licenseInfo         String?
+  capacityParticipants Int     @default(100)
+  status              String   @default("ACTIVE") // ACTIVE | INACTIVE | MAINTENANCE
+  concurrencyLimit    Int      @default(1)
+  apiEnabled          Boolean  @default(false)
+  apiAccountId        String?
+  apiClientId         String?
+  apiClientSecret     String?
+  verifiedEmail       String?
+  notes               String?
+  updatedAt           DateTime @updatedAt
+}
+
+model ZoomPackage {
+  id                String  @id @default(cuid())
+  name              String
+  slug              String  @unique
+  description       String?
+  basePrice         Int
+  baseDurationHours Float   @default(1)
+  extraHourPrice    Int     @default(0)
+  maxParticipants   Int     @default(100)
+  features          String  @default("[]") // JSON array of strings
+  includedAddons    String  @default("[]") // JSON array of addon codes included
+  imageUrl          String?
+  badge             String?
+  isCustom          Boolean @default(false)
+  isActive          Boolean @default(true)
+  sortOrder         Int     @default(0)
+  bookings          Booking[]
+}
+
+model AddonService {
+  id          String  @id @default(cuid())
+  code        String  @unique // OPERATOR | VB | DESIGN | TECHNICAL | OTHER_x
+  name        String
+  description String?
+  price       Int
+  isActive    Boolean @default(true)
+  sortOrder   Int     @default(0)
+  bookingAddons BookingAddon[]
+}
+
+model Booking {
+  id               String   @id @default(cuid())
+  bookingNumber    String   @unique
+  userId           String
+  user             User     @relation(fields: [userId], references: [id])
+  packageId        String?
+  package          ZoomPackage? @relation(fields: [packageId], references: [id])
+  packageName      String // snapshot
+  eventName        String
+  eventType        String?
+  description      String?
+  participants     Int      @default(1)
+  organization     String?
+  logoUrl          String?
+  notes            String?
+  contactWhatsapp  String?
+  status           String   @default("PENDING_PAYMENT") // PENDING_PAYMENT | PENDING_APPROVAL | APPROVED | ONGOING | COMPLETED | REJECTED | CANCELLED | EXPIRED
+  // Price snapshot (backend-computed, IDR)
+  priceSnapshot    String   @default("{}") // JSON full breakdown
+  basePrice        Int      @default(0)
+  extraHours       Float    @default(0)
+  extraHourFee     Int      @default(0)
+  addonFee         Int      @default(0)
+  discount         Int      @default(0)
+  couponCode       String?
+  total            Int      @default(0)
+  reservationExpiry DateTime?
+  rejectReason     String?
+  cancelReason     String?
+  internalNote     String?
+  rescheduleProposed String? // JSON {date,startMinutes,durationHours}
+  rescheduleStatus String? // PENDING | APPLIED | REJECTED
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  schedule        BookingSchedule[]
+  addons          BookingAddon[]
+  meeting         ZoomMeeting?
+  payments        Payment[]
+  invoice         Invoice?
+  assignments     OperatorAssignment[]
+  virtualBackgrounds VirtualBackground[]
+  refunds         Refund[]
+  statusHistory   BookingStatusLog[]
+}
+
+model BookingAddon {
+  id        String  @id @default(cuid())
+  bookingId String
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  addonId   String?
+  addon     AddonService? @relation(fields: [addonId], references: [id])
+  name      String // snapshot
+  price     Int     // snapshot (0 if included in package)
+  included  Boolean @default(false)
+}
+
+model BookingSchedule {
+  id           String  @id @default(cuid())
+  bookingId    String
+  booking      Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  date         String // YYYY-MM-DD
+  startMinutes Int // minutes from midnight
+  endMinutes   Int
+  status       String  @default("RESERVED") // RESERVED | CONFIRMED | ONGOING | DONE | CANCELLED
+}
+
+model ZoomMeeting {
+  id          String   @id @default(cuid())
+  bookingId   String   @unique
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  meetingId   String?
+  passcode    String?
+  joinUrl     String?
+  hostInfo    String?
+  startAt     DateTime?
+  endAt       DateTime?
+  status      String   @default("SCHEDULED") // SCHEDULED | ONGOING | ENDED | CANCELLED
+  source      String   @default("MANUAL") // MANUAL | ZOOM_API
+  operatorNote String?
+  updatedAt   DateTime @updatedAt
+}
+
+model Payment {
+  id           String   @id @default(cuid())
+  paymentNumber String  @unique
+  bookingId    String
+  booking      Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  amount       Int
+  method       String   @default("BANK_TRANSFER") // BANK_TRANSFER | QRIS | GATEWAY
+  status       String   @default("PENDING") // PENDING | PENDING_VERIFICATION | SUCCESS | REJECTED | EXPIRED | REFUNDED
+  proofUrl     String?
+  bankAccountId String?
+  bankAccount  BankAccount? @relation(fields: [bankAccountId], references: [id])
+  reference    String?
+  note         String?
+  verifiedById String?
+  verifiedBy   User?    @relation("PaymentVerifier", fields: [verifiedById], references: [id])
+  verifiedAt   DateTime?
+  paidAt       DateTime?
+  expiredAt    DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  refunds      Refund[]
+}
+
+model BankAccount {
+  id            String  @id @default(cuid())
+  bankName      String
+  accountNumber String
+  accountHolder String
+  logoUrl       String?
+  qrisUrl       String?
+  instructions  String?
+  isActive      Boolean @default(true)
+  sortOrder     Int     @default(0)
+  payments      Payment[]
+}
+
+model Invoice {
+  id        String   @id @default(cuid())
+  number    String   @unique
+  bookingId String   @unique
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  amount    Int
+  status    String   @default("UNPAID") // UNPAID | PENDING_VERIFICATION | PAID | REJECTED | REFUNDED
+  issuedAt  DateTime @default(now())
+  dueAt     DateTime?
+}
+
+model VirtualBackground {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation("VbOwner", fields: [userId], references: [id])
+  bookingId    String?
+  booking      Booking? @relation(fields: [bookingId], references: [id])
+  serviceType  String   @default("STANDARD") // STANDARD | CUSTOM_DESIGN
+  theme        String?
+  textContent  String?
+  instructions String?
+  logoUrl      String?
+  referenceUrl String?
+  resultUrl    String?
+  resultName   String?
+  status       String   @default("REQUESTED") // REQUESTED | IN_PROGRESS | REVIEW | COMPLETED | REVISION | REJECTED
+  revisionNote String?
+  operatorId   String?
+  operator     User?    @relation("VbOperator", fields: [operatorId], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model OperatorAssignment {
+  id         String   @id @default(cuid())
+  bookingId  String
+  booking    Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  operatorId String
+  operator   User     @relation(fields: [operatorId], references: [id])
+  taskType   String   @default("TECHNICAL") // HOST | COHOST | TECHNICAL | VIRTUAL_BACKGROUND
+  status     String   @default("ASSIGNED") // ASSIGNED | IN_PROGRESS | DONE | CANCELLED
+  note       String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("INFO") // INFO | SUCCESS | WARNING | DANGER
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model SystemSetting {
+  key   String @id
+  value String @default("") // JSON encoded
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String
+  entity    String?
+  entityId  String?
+  meta      String?
+  createdAt DateTime @default(now())
+}
+
+model Refund {
+  id            String   @id @default(cuid())
+  paymentId     String?
+  payment       Payment? @relation(fields: [paymentId], references: [id])
+  bookingId     String
+  booking       Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  amount        Int
+  reason        String?
+  status        String   @default("REQUESTED") // REQUESTED | PROCESSED | REJECTED
+  processedById String?
+  processedBy   User?    @relation("RefundProcessor", fields: [processedById], references: [id])
+  processedAt   DateTime?
+  createdAt     DateTime @default(now())
+}
+
+model Coupon {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  type        String    @default("PERCENT") // PERCENT | FIXED
+  value       Int
+  minAmount   Int       @default(0)
+  maxDiscount Int?
+  validFrom   DateTime?
+  validUntil  DateTime?
+  usageLimit  Int?
+  usedCount   Int       @default(0)
+  isActive    Boolean   @default(true)
+  description String?
+}
+
+model AvailabilityRule {
+  id         String  @id @default(cuid())
+  dayOfWeek  Int     @unique // 0=Sunday .. 6=Saturday
+  isOpen     Boolean @default(true)
+  openTime   String  @default("08:00") // HH:mm
+  closeTime  String  @default("21:00")
+  breakStart String? // HH:mm
+  breakEnd   String?
+}
+
+model MaintenanceSchedule {
+  id           String   @id @default(cuid())
+  date         String // YYYY-MM-DD
+  startMinutes Int      @default(0)
+  endMinutes   Int      @default(1439)
+  type         String   @default("MAINTENANCE") // HOLIDAY | MAINTENANCE | SPECIAL
+  note         String?
+  createdAt    DateTime @default(now())
+}
+
+model BookingStatusLog {
+  id        String   @id @default(cuid())
+  bookingId String
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  fromStatus String?
+  toStatus  String
+  note      String?
+  byUserId  String?
+  byName    String?
+  createdAt DateTime @default(now())
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiry    DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model Counter {
+  name  String @id
+  value Int    @default(0)
+}
